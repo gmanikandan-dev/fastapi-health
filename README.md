@@ -1,6 +1,6 @@
 # FastAPI Health API
 
-A tiny Python service used to learn Docker and CI/CD for interviews.
+A tiny Python service used to learn Docker, GitHub Actions, and CI/CD for interviews.
 
 The only endpoint is:
 
@@ -14,24 +14,24 @@ Response:
 {"ok": true}
 ```
 
+Local AWS is provided by [Floci](https://floci.io/), a free local cloud emulator. No real AWS account is needed.
+
 ## Project layout
 
 ```text
 fastapi-health/
-  app/main.py              # FastAPI app
-  tests/test_health.py     # API test
-  requirements.txt         # runtime dependencies
-  requirements-dev.txt     # test dependencies
-  Dockerfile               # how the app is packaged
-  docker-compose.yml       # local container run
-  .github/workflows/ci.yml # CI/CD pipeline
+  app/main.py                 # FastAPI app
+  tests/test_health.py        # API test
+  Dockerfile                  # how the app is packaged
+  docker-compose.yml          # API + local Floci AWS
+  scripts/local-pipeline.sh   # laptop CI/CD practice
+  .github/workflows/ci.yml    # GitHub Actions pipeline
 ```
 
 ## 1. Run locally (no Docker)
 
 ```bash
-cd fastapi-health
-python3 -m venv .venv
+cd /home/manig/Documents/git-project/fastapi-health
 source .venv/bin/activate
 pip install -r requirements-dev.txt
 pytest -q
@@ -42,95 +42,184 @@ Then open [http://127.0.0.1:8000/health](http://127.0.0.1:8000/health).
 
 ## 2. Docker basics
 
-Install Docker first if `docker` is not found.
-
-Build the image:
-
 ```bash
 docker build -t fastapi-health:local .
-```
-
-Run a container from that image:
-
-```bash
 docker run --rm -p 8000:8000 fastapi-health:local
 ```
 
-Or use Compose:
+Or only the API service:
 
 ```bash
-docker compose up --build
+docker compose up --build api
 ```
 
-Useful inspection commands:
+## 3. GitHub Actions and CI/CD
 
-```bash
-docker images
-docker ps
-docker logs <container_id>
-docker exec -it <container_id> sh
-docker compose down
-```
+### What CI and CD mean
 
-### What to study in the Dockerfile
+- **CI (Continuous Integration):** on every push, install deps, run tests, build the image.
+- **CD (Continuous Delivery/Deployment):** after CI passes, publish the image and run it.
 
-1. **Base image**: `python:3.12-slim` is smaller than the full Python image.
-2. **Layer caching**: `requirements.txt` is copied before app code, so dependency install is reused when only code changes.
-3. **Multi-stage build**: the builder stage installs packages; the runtime stage keeps only what is needed to run.
-4. **Non-root user**: the process runs as `appuser`.
-5. **HEALTHCHECK**: Docker can mark the container healthy only if `/health` responds.
-6. **`.dockerignore`**: tests and local files stay out of the image.
-
-Interview questions:
-
-- What is the difference between an image and a container?
-- Why copy `requirements.txt` before the rest of the source?
-- Why use a multi-stage build?
-- Why should a container process avoid running as root?
-- What does `-p 8000:8000` mean?
-
-## 3. CI/CD basics
-
-GitHub Actions workflow: `.github/workflows/ci.yml`
-
-Pipeline:
-
-1. **CI / Test**: install dependencies and run `pytest`.
-2. **CI / Docker build**: build the image only if tests pass.
-3. **CD / Publish**: on `main`, push the image to GitHub Container Registry (`ghcr.io`).
+This repo uses Floci as a fake AWS account, so CD can push to **ECR** (Elastic Container Registry) on your laptop and in GitHub Actions.
 
 ```text
 push / pull request
         |
         v
-     pytest
+   CI: pytest
         |
         v
-  docker build
+   CI: docker build
         |
         v
- publish image (main only)
+   CD: start Floci (local AWS on :4566)
+        |
+        v
+   CD: create ECR repo, docker login, docker push
+        |
+        v
+   CD: docker pull, run container, curl /health
 ```
 
-Interview questions:
+### Dummy AWS credentials
+
+Floci accepts any dummy keys:
+
+```bash
+export AWS_ACCESS_KEY_ID=test
+export AWS_SECRET_ACCESS_KEY=test
+export AWS_DEFAULT_REGION=us-east-1
+export AWS_ENDPOINT_URL=http://localhost:4566
+```
+
+`--endpoint-url http://localhost:4566` is what redirects AWS CLI calls from real AWS to Floci.
+
+### Step-by-step local CI/CD
+
+If Docker says permission denied:
+
+```bash
+newgrp docker
+```
+
+Install Python tools:
+
+```bash
+cd /home/manig/Documents/git-project/fastapi-health
+source .venv/bin/activate
+pip install -r requirements-dev.txt
+```
+
+**CI step 1 — test**
+
+```bash
+pytest -q
+```
+
+**CI step 2 — build**
+
+```bash
+docker build -t fastapi-health:local .
+```
+
+**Start local AWS**
+
+```bash
+docker compose up -d floci
+curl http://127.0.0.1:4566/_floci/health
+aws --endpoint-url http://localhost:4566 sts get-caller-identity
+```
+
+You should see account `000000000000`. That is Floci, not real AWS.
+
+**CD step 1 — create a registry repository**
+
+```bash
+aws --endpoint-url http://localhost:4566 ecr create-repository --repository-name fastapi-health
+aws --endpoint-url http://localhost:4566 ecr describe-repositories --repository-names fastapi-health
+```
+
+On this machine the repository URI looks like:
+
+```text
+localhost:4566/000000000000/us-east-1/fastapi-health
+```
+
+**CD step 2 — log in and push**
+
+```bash
+aws --endpoint-url http://localhost:4566 ecr get-login-password \
+  | docker login --username AWS --password-stdin localhost:4566
+
+docker tag fastapi-health:local localhost:4566/000000000000/us-east-1/fastapi-health:local
+docker push localhost:4566/000000000000/us-east-1/fastapi-health:local
+aws --endpoint-url http://localhost:4566 ecr list-images --repository-name fastapi-health
+```
+
+**CD step 3 — deploy from the registry**
+
+```bash
+docker rm -f fastapi-health-from-ecr
+docker pull localhost:4566/000000000000/us-east-1/fastapi-health:local
+docker run -d --name fastapi-health-from-ecr -p 8000:8000 \
+  localhost:4566/000000000000/us-east-1/fastapi-health:local
+curl http://127.0.0.1:8000/health 
+```
+
+**Or run the whole pipeline with one script**
+
+```bash
+./scripts/local-pipeline.sh
+```
+
+Stop the practice stack:
+
+```bash
+docker rm -f fastapi-health-from-ecr
+docker compose down
+```
+
+### GitHub Actions workflow
+
+File: `.github/workflows/ci.yml`
+
+| Job | What it proves |
+|---|---|
+| `CI - Test` | code works |
+| `CI - Build image` | Dockerfile builds |
+| `CD - Push to Floci ECR and run` | image can be published and started |
+
+The workflow file does nothing until this repo is pushed to GitHub. Until then, use `./scripts/local-pipeline.sh`. That script is the same pipeline.
+
+To run it on GitHub later:
+
+```bash
+git add .
+git commit -m "Add Floci CI/CD pipeline"
+git remote add origin git@github.com:<your-user>/fastapi-health.git
+git push -u origin main
+```
+
+Then open the repo **Actions** tab.
+
+### Interview questions
 
 - What is the difference between CI and CD?
 - Why run tests before building or publishing an image?
-- Why publish only from `main`?
-- What is a container registry?
+- What is a container registry? How is ECR different from GHCR?
 - Why tag an image with both `latest` and the git SHA?
+- Why use dummy AWS keys and `--endpoint-url` with Floci?
+- Why does Floci need `/var/run/docker.sock` for ECR?
+- What does `needs:` do in GitHub Actions?
+- Why should CD pull the image from the registry instead of reusing the local build?
 
 ## 4. Suggested learning path
 
-1. Run the API locally and hit `/health`.
-2. Read `app/main.py` and `tests/test_health.py`.
-3. Read the Dockerfile line by line.
-4. Build and run the container.
-5. Break the health test on purpose and watch CI fail.
-6. Fix it, push to `main`, and confirm the image is published.
-7. Pull the published image and run it.
-
-```bash
-docker pull ghcr.io/<your-user>/fastapi-health:latest
-docker run --rm -p 8000:8000 ghcr.io/<your-user>/fastapi-health:latest
-```
+1. Hit `/health` locally.
+2. Build and run the Docker image.
+3. Start Floci and call `sts get-caller-identity`.
+4. Push the image to local ECR by hand.
+5. Run `./scripts/local-pipeline.sh`.
+6. Break `tests/test_health.py` and watch the pipeline fail.
+7. Read `.github/workflows/ci.yml` job by job.
+8. Push to GitHub and watch the Actions tab.

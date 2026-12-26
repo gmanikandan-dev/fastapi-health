@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Local CI/CD practice:
+# Local CI/CD practice with Floci (https://floci.io/):
 # 1) test  2) build image  3) start Floci  4) push to local ECR  5) pull and run
 set -euo pipefail
 
@@ -9,6 +9,7 @@ cd "$ROOT_DIR"
 IMAGE_NAME="fastapi-health"
 ECR_REPOSITORY="fastapi-health"
 CONTAINER_NAME="fastapi-health-from-ecr"
+IMAGE_TAG="${IMAGE_TAG:-local}"
 AWS_ENDPOINT_URL="${AWS_ENDPOINT_URL:-http://localhost:4566}"
 
 export AWS_ACCESS_KEY_ID="${AWS_ACCESS_KEY_ID:-test}"
@@ -57,14 +58,15 @@ else
 fi
 
 echo "==> CI: build Docker image"
-docker build -t "$IMAGE_NAME:local" .
+docker build -t "$IMAGE_NAME:$IMAGE_TAG" .
 
 echo "==> Start local AWS with Floci"
 docker compose up -d floci
 
 echo "==> Wait for Floci"
 for _ in $(seq 1 30); do
-  if aws_local sts get-caller-identity >/dev/null 2>&1; then
+  if curl -fsS "$AWS_ENDPOINT_URL/_floci/health" >/dev/null 2>&1 \
+    && aws_local sts get-caller-identity >/dev/null 2>&1; then
     echo "Floci is ready at $AWS_ENDPOINT_URL"
     break
   fi
@@ -72,10 +74,17 @@ for _ in $(seq 1 30); do
 done
 aws_local sts get-caller-identity >/dev/null
 
-echo "==> CD practice: create local ECR repository"
-if ! aws_local ecr describe-repositories --repository-names "$ECR_REPOSITORY" >/dev/null 2>&1; then
-  aws_local ecr create-repository --repository-name "$ECR_REPOSITORY"
-fi
+echo "==> CD: create local ECR repository"
+for _ in $(seq 1 15); do
+  if aws_local ecr describe-repositories --repository-names "$ECR_REPOSITORY" >/dev/null 2>&1; then
+    break
+  fi
+  if aws_local ecr create-repository --repository-name "$ECR_REPOSITORY" >/dev/null 2>&1; then
+    break
+  fi
+  sleep 2
+done
+aws_local ecr describe-repositories --repository-names "$ECR_REPOSITORY" >/dev/null
 
 REPOSITORY_URI="$(aws_local ecr describe-repositories \
   --repository-names "$ECR_REPOSITORY" \
@@ -88,14 +97,14 @@ aws_local ecr get-login-password \
   | docker login --username AWS --password-stdin "$REGISTRY_HOST"
 
 echo "==> Push image to local ECR"
-docker tag "$IMAGE_NAME:local" "$REPOSITORY_URI:local"
-docker push "$REPOSITORY_URI:local"
+docker tag "$IMAGE_NAME:$IMAGE_TAG" "$REPOSITORY_URI:$IMAGE_TAG"
+docker push "$REPOSITORY_URI:$IMAGE_TAG"
 aws_local ecr list-images --repository-name "$ECR_REPOSITORY"
 
 echo "==> Pull image back from ECR and run it"
 docker rm -f "$CONTAINER_NAME" >/dev/null 2>&1 || true
-docker pull "$REPOSITORY_URI:local"
-docker run -d --name "$CONTAINER_NAME" -p 8000:8000 "$REPOSITORY_URI:local"
+docker pull "$REPOSITORY_URI:$IMAGE_TAG"
+docker run -d --name "$CONTAINER_NAME" -p 8000:8000 "$REPOSITORY_URI:$IMAGE_TAG"
 
 echo "==> Verify /health"
 for _ in $(seq 1 20); do
@@ -104,7 +113,7 @@ for _ in $(seq 1 20); do
     echo "Local CI/CD pipeline succeeded."
     echo "API:    http://127.0.0.1:8000/health"
     echo "Floci:  $AWS_ENDPOINT_URL"
-    echo "Image:  $REPOSITORY_URI:local"
+    echo "Image:  $REPOSITORY_URI:$IMAGE_TAG"
     exit 0
   fi
   sleep 1

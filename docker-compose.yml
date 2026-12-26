@@ -9,3 +9,15 @@ services:
       timeout: 3s
       retries: 3
       start_period: 5s
+
+  # Local AWS cloud from https://floci.io/
+  # ECR needs the Docker socket so Floci can start its registry sidecar.
+  floci:
+    image: floci/floci:latest
+    ports:
+      - "4566:4566"
+    volumes:
+      - /var/run/docker.sock:/var/run/docker.sock
+    environment:
+      FLOCI_HOSTNAME: localhost
+      FLOCI_SERVICES_ECR_URI_STYLE: path
