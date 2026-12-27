@@ -10,6 +10,7 @@ htmlcov
 tests
 scripts
 data
+.cursor
 README.md
 requirements-dev.txt
 pytest.ini

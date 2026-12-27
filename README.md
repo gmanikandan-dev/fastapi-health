@@ -1,14 +1,17 @@
 # FastAPI Health API
 
-A tiny Python service used to learn Docker, GitHub Actions, and CI/CD for interviews.
+A tiny Python service used to learn Docker, GitHub Actions, CI/CD, and MCP for interviews.
 
-The only endpoint is:
+HTTP endpoints:
 
 ```http
-GET /health
+GET  /health
+GET  /orders
+GET  /orders/{order_id}
+POST /orders
 ```
 
-Response:
+`GET /health` still returns:
 
 ```json
 {"ok": true}
@@ -16,22 +19,27 @@ Response:
 
 Local AWS is provided by [Floci](https://floci.io/), a free local cloud emulator. No real AWS account is needed.
 
+MCP lets Cursor or Claude call this API through tools, resources, and prompts. You do **not** need a Claude directory draft app for this local setup.
+
 ## Project layout
 
 ```text
 fastapi-health/
   app/main.py                 # FastAPI app
-  tests/test_health.py        # API test
+  mcp_server/                 # MCP adapter over the HTTP API
+  tests/                      # API and MCP tests
   Dockerfile                  # how the app is packaged
-  docker-compose.yml          # API + local Floci AWS
+  docker-compose.yml          # API + MCP + local Floci AWS
   scripts/local-pipeline.sh   # laptop CI/CD practice
   .github/workflows/ci.yml    # GitHub Actions pipeline
+  .cursor/mcp.json            # Cursor MCP config
 ```
 
 ## 1. Run locally (no Docker)
 
 ```bash
 cd /home/manig/Documents/git-project/fastapi-health
+uv venv --python 3.12 .venv
 source .venv/bin/activate
 pip install -r requirements-dev.txt
 pytest -q
@@ -213,7 +221,122 @@ Then open the repo **Actions** tab.
 - What does `needs:` do in GitHub Actions?
 - Why should CD pull the image from the registry instead of reusing the local build?
 
-## 4. Suggested learning path
+## 4. MCP for Claude and Cursor
+
+MCP is an adapter. Claude does not call `/health` directly. It calls the MCP tool `check_health`, and that tool calls the FastAPI endpoint.
+
+```text
+Cursor / Claude
+      |
+      |  MCP tools, resources, prompts
+      v
+ mcp_server
+      |
+      |  HTTP
+      v
+ FastAPI  /health  /orders
+```
+
+This server exposes:
+
+| Kind | Name | Maps to |
+|---|---|---|
+| Tool | `check_health` | `GET /health` |
+| Tool | `list_orders` | `GET /orders` |
+| Tool | `get_order` | `GET /orders/{id}` |
+| Tool | `create_order` | `POST /orders` |
+| Resource | `health://status` | current health JSON |
+| Resource | `orders://list` | current orders JSON |
+| Prompt | `diagnose_health` | user-selected health workflow |
+| Prompt | `review_orders` | user-selected order review |
+
+Read tools are separate from the write tool `create_order`. That split is the B2B interview point.
+
+### Local stdio setup
+
+Python 3.12 is required for the MCP SDK.
+
+```bash
+cd /home/manig/Documents/git-project/fastapi-health
+uv venv --python 3.12 .venv
+source .venv/bin/activate
+pip install -r requirements-dev.txt
+pytest -q
+```
+
+Start the API first. The MCP server calls it over HTTP.
+
+```bash
+uvicorn app.main:app --port 8000
+```
+
+In another terminal, confirm MCP tests pass, then connect Cursor.
+
+Cursor config is already in `.cursor/mcp.json`. Reload Cursor, then ask:
+
+```text
+Use the fastapi-health MCP server and check whether the API is healthy.
+```
+
+Claude Desktop uses the same stdio command in `claude_desktop_config.json`:
+
+```json
+{
+  "mcpServers": {
+    "fastapi-health": {
+      "command": "/home/manig/Documents/git-project/fastapi-health/.venv/bin/python",
+      "args": ["-m", "mcp_server"],
+      "env": {
+        "API_BASE_URL": "http://127.0.0.1:8000",
+        "PYTHONPATH": "/home/manig/Documents/git-project/fastapi-health"
+      }
+    }
+  }
+}
+```
+
+Fully quit and reopen Claude Desktop after editing that file. No Claude draft app is required.
+
+### Remote HTTP setup
+
+This is the B2B shape: a URL instead of a local process.
+
+```bash
+# terminal 1
+uvicorn app.main:app --port 8000
+
+# terminal 2
+MCP_API_KEY=dev-mcp-key python -m mcp_server --http
+```
+
+The MCP endpoint is `http://127.0.0.1:8001/mcp`.
+
+If `MCP_API_KEY` is set, clients must send:
+
+```http
+Authorization: Bearer dev-mcp-key
+```
+
+Or with Compose:
+
+```bash
+docker compose up --build api mcp
+```
+
+Claude.ai custom connectors need a public HTTPS URL on port 443. Localhost HTTP is for Cursor and local practice. A Claude directory draft is only needed later if you want a public listing.
+
+OAuth is the next B2B auth step after API keys. It needs an identity provider and is not required for this local lab.
+
+### Interview questions
+
+- What is the difference between an MCP tool, resource, and prompt?
+- Why keep FastAPI and MCP as separate layers?
+- Why split `list_orders` and `create_order` into two tools?
+- What is the difference between stdio and Streamable HTTP?
+- Why does Claude.ai need a public HTTPS MCP URL?
+- When do you need a Claude directory draft?
+
+## 5. Suggested learning path
 
 1. Hit `/health` locally.
 2. Build and run the Docker image.
@@ -223,3 +346,7 @@ Then open the repo **Actions** tab.
 6. Break `tests/test_health.py` and watch the pipeline fail.
 7. Read `.github/workflows/ci.yml` job by job.
 8. Push to GitHub and watch the Actions tab.
+9. Create an order with `POST /orders`.
+10. Run MCP tests, start the API, and call `check_health` from Cursor.
+11. Start the HTTP MCP server and call it with the API key.
+

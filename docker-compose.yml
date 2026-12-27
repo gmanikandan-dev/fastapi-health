@@ -10,6 +10,20 @@ services:
       retries: 3
       start_period: 5s
 
+  mcp:
+    build: .
+    command: ["python", "-m", "mcp_server", "--http"]
+    ports:
+      - "8001:8001"
+    environment:
+      API_BASE_URL: http://api:8000
+      MCP_HOST: "0.0.0.0"
+      MCP_PORT: "8001"
+      MCP_API_KEY: dev-mcp-key
+    depends_on:
+      api:
+        condition: service_healthy
+
   # Local AWS cloud from https://floci.io/
   # ECR needs the Docker socket so Floci can start its registry sidecar.
   floci:
